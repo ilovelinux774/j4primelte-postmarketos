@@ -1,0 +1,22 @@
+#!/sbin/openrc-run
+# Samsung s2mu005 fuel gauge quick-start (OCV re-derive).
+# pmOS / downstream 3.18 kernels never persist learned capacity, so ASOC
+# drifts after cold boot. This runs the same I2C quick-start that the
+# Android *#0228# "Quick Start" performs, once per boot.
+description="Samsung s2mu005 fuel gauge quick-start"
+
+depend() {
+	after localmount
+}
+
+start() {
+	local node=/sys/class/power_supply/battery/batt_reset_soc
+
+	if [ ! -w "$node" ]; then
+		ewarn "$node not writable - fuel gauge quick-start skipped"
+		return 0
+	fi
+	ebegin "Quick-starting fuel gauge (SOC from OCV)"
+	echo 1 > "$node"
+	eend $?
+}

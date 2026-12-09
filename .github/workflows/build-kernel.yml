@@ -1,0 +1,145 @@
+# Builds the Samsung Galaxy J4+ (j4primelte) downstream arm64 kernel from
+# the geckyn "lineage-17.1-64" tree (Qualcomm CAF LA.UM.8.6-derived 3.18.120)
+# with exactly ONE behavioural change:
+#
+#   drivers/battery_v2/s2mu005_fuelgauge.c
+#   - s2mu005_restart_gauging() is called once at every probe, so SOC is
+#     re-derived from open-circuit voltage at boot instead of trusting a
+#     stale learned state that pmOS cannot persist across reboots.
+#
+#   patches/0001-s2mu005-fuelgauge-boot-quickstart.patch
+#
+# This kernel is built in CI only to (a) prove the tree compiles with the
+# LOS 17.1 toolchain, (b) produce a reproducible, hashed kernel artifact.
+# It does NOT produce a flashable boot.img -- packing one needs a working
+# pmOS ramdisk, which must come from the known-good boot image. Do NOT
+# flash anything without explicit go-ahead and verified heimdall backups.
+# See kernel/README.md.
+
+name: Build j4primelte kernel (geckyn 3.18 arm64)
+
+concurrency:
+  group: build-kernel-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+on:
+  # pull_request lets the workflow run for the PR that introduces it
+  # (GitHub only discovers workflow_dispatch from the default branch).
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+    paths:
+      - '.github/workflows/build-kernel.yml'
+      - 'kernel/**'
+  workflow_dispatch:
+
+env:
+  GIT_TERMINAL_PROMPT: "0"
+  KERNEL_URL: https://github.com/geckyn/android_kernel_samsung_msm8917_64.git
+  KERNEL_SHA: a5ca5d08ebbb559944e6661f54e7decdcd167bd6
+  TOOLCHAIN_URL: https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9.git
+  DEFCONFIG: j4primelte_defconfig
+  LOCALVERSION: -fgqs1
+
+jobs:
+  build-kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache || true
+          sudo apt-get purge -y '^mono-*' '^llvm-*' '^php*' '^mysql-*' '^postgresql-*' \
+            'google-chrome-*' 'microsoft-edge-*' firefox 'powershell' || true
+          sudo apt-get autoremove -y || true
+          sudo apt-get clean
+          df -h
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bash git curl file make gcc bc bison flex lz4 gzip xz-utils \
+            libssl-dev kmod cpio build-essential ca-certificates patch python3
+          df -h
+
+      - name: Fetch geckyn kernel (pinned)
+        run: |
+          set -euo pipefail
+          mkdir source && cd source
+          git init -q .
+          git remote add origin "$KERNEL_URL"
+          git fetch --depth 1 origin "$KERNEL_SHA"
+          git checkout -q FETCH_HEAD
+          git log -1 --format='kernel source: %H %s'
+
+      - name: Fetch LOS toolchain (aarch64-linux-android-4.9)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 "$TOOLCHAIN_URL" toolchain
+          ./toolchain/bin/aarch64-linux-android-gcc --version | head -1
+
+      - name: Apply fuel-gauge quick-start patch
+        run: |
+          set -euo pipefail
+          cd source
+          patch -p1 --dry-run < ../kernel/patches/0001-s2mu005-fuelgauge-boot-quickstart.patch
+          patch -p1 < ../kernel/patches/0001-s2mu005-fuelgauge-boot-quickstart.patch
+          grep -n -A4 'j4primelte (pmOS)' drivers/battery_v2/s2mu005_fuelgauge.c
+
+      - name: Build with j4primelte defconfig
+        run: |
+          set -euo pipefail
+          export PATH="$PWD/toolchain/bin:$PATH"
+          cd source
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- "$DEFCONFIG"
+          # Deterministic localversion for this experiment
+          sed -i -E "s/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION=\"$LOCALVERSION\"/" .config
+          echo "CONFIG_LOCALVERSION=$LOCALVERSION"
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- olddefconfig
+          grep -E '^(CONFIG_LOCALVERSION|CONFIG_LOCALVERSION_AUTO|CONFIG_BATTERY_SAMSUNG_V2|CONFIG_COMPAT)?=' .config
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- Image.gz dtbs
+
+      - name: Collect artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p kernel-out
+          cd source
+          cp arch/arm64/boot/Image.gz ../kernel-out/Image.gz
+          cp arch/arm64/boot/Image ../kernel-out/Image 2>/dev/null || true
+          cp System.map ../kernel-out/System.map
+          cp .config ../kernel-out/config
+          find arch/arm64/boot/dts -name 'msm8917-sec-j4primelte-sea-open-r06.dtb' -exec cp {} ../kernel-out/ \;
+          cd ../kernel-out
+          sha256sum * > SHA256SUMS
+          ls -la
+          cat SHA256SUMS
+
+      - name: Write job summary
+        run: |
+          {
+            echo "## j4primelte kernel (geckyn pinned + quickstart patch)"
+            echo ""
+            echo "- source: geckyn/android_kernel_samsung_msm8917_64 @ \`$KERNEL_SHA\`"
+            echo "- defconfig: \`$DEFCONFIG\` (LOCALVERSION=$LOCALVERSION)"
+            echo "- patch: \`kernel/patches/0001-s2mu005-fuelgauge-boot-quickstart.patch\`"
+            echo "- artifacts: Image.gz, .config, System.map, j4primelte SEA R06 DTB, SHA256SUMS"
+            echo ""
+            echo "**Not flashable yet.** A boot.img needs a pmOS ramdisk from the"
+            echo "known-good boot image. Flash only with go-ahead and verified backups."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: j4primelte-kernel-${{ github.run_number }}
+          path: |
+            kernel-out/
+          if-no-files-found: error
+          retention-days: 14
