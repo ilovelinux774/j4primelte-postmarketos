@@ -57,7 +57,20 @@ Pinned inputs:
 | Kernel ref | `a5ca5d08ebbb559944e6661f54e7decdcd167bd6` (branch tip of `lineage-17.1-64` as of 2026-11-29) |
 | Defconfig | `arch/arm64/configs/j4primelte_defconfig` (`CONFIG_LOCALVERSION` set to `-fgqs1`) |
 | Toolchain | `LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9` (shallow clone) |
+| Host tools | `bc bison flex` from apt; host tools built with `HOSTCFLAGS="-O2 -fcommon"` (gcc ≥ 10 defaults break dtc's generated lexer/parser link) |
+| Patches | `0000-gcc-wrapper-python3.patch` (python2-era `scripts/gcc-wrapper.py` → python3) then `0001-s2mu005-fuelgauge-boot-quickstart.patch` |
 | Output | `Image.gz`, `.config`, `System.map`, `msm8917-sec-j4primelte-sea-open-r06.dtb`, `SHA256SUMS` |
+
+Known build notes:
+
+- `kernel/time/timeconst.h` needs `bc` (installed).
+- `python2` does not exist in CI (Ubuntu 24.04) — `0000-…` ports the
+  CAF gcc wrapper to python3 (decode of stderr bytes + print calls).
+- If CI still fails with exit 2, the runner dumps the last ~110 lines of
+  `source/build.log` as `::error::` annotations (logs endpoint is
+  unreachable for this token; annotations are visible in
+  `gh run watch` output).
+
 
 ## Deliberately NOT done
 

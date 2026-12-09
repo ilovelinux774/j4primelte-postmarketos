@@ -85,26 +85,47 @@ jobs:
           git clone --depth 1 "$TOOLCHAIN_URL" toolchain
           ./toolchain/bin/aarch64-linux-android-gcc --version | head -1
 
-      - name: Apply fuel-gauge quick-start patch
+      - name: Apply fuel-gauge quick-start patch and python3 gcc-wrapper port
         run: |
           set -euo pipefail
           cd source
+          # 0000: scripts/gcc-wrapper.py is python2-era; port it to python3
+          # (Ubuntu 24.04 CI has no python2 interpreter).
+          patch -p1 --dry-run < ../kernel/patches/0000-gcc-wrapper-python3.patch
+          patch -p1 < ../kernel/patches/0000-gcc-wrapper-python3.patch
+          # 0001: one OCV quick-start per probe (see kernel/patches/).
           patch -p1 --dry-run < ../kernel/patches/0001-s2mu005-fuelgauge-boot-quickstart.patch
           patch -p1 < ../kernel/patches/0001-s2mu005-fuelgauge-boot-quickstart.patch
-          grep -n -A4 'j4primelte (pmOS)' drivers/battery_v2/s2mu005_fuelgauge.c
+          grep -n -A2 'j4primelte (pmOS)' drivers/battery_v2/s2mu005_fuelgauge.c
+          head -1 scripts/gcc-wrapper.py
 
       - name: Build with j4primelte defconfig
         run: |
           set -euo pipefail
           export PATH="$PWD/toolchain/bin:$PATH"
           cd source
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- "$DEFCONFIG"
+          # Host tools (dtc) build with the native gcc; -fcommon works
+          # around multiple definitions in generated lexer/parser objects.
+          HOSTCC_FLAGS="-O2 -fcommon"
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- HOSTCFLAGS="$HOSTCC_FLAGS" "$DEFCONFIG"
           # Deterministic localversion for this experiment
           sed -i -E "s/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION=\"$LOCALVERSION\"/" .config
           echo "CONFIG_LOCALVERSION=$LOCALVERSION"
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- olddefconfig
-          grep -E '^(CONFIG_LOCALVERSION|CONFIG_LOCALVERSION_AUTO|CONFIG_BATTERY_SAMSUNG_V2|CONFIG_COMPAT)?=' .config
-          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- Image.gz dtbs
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- HOSTCFLAGS="$HOSTCC_FLAGS" olddefconfig 2>&1 | tee build.log
+          grep -E '^(CONFIG_LOCALVERSION|CONFIG_LOCALVERSION_AUTO|CONFIG_BATTERY_SAMSUNG_V2)?=' .config
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- HOSTCFLAGS="$HOSTCC_FLAGS" Image.gz dtbs 2>&1 | tee -a build.log
+
+      - name: Dump build log on failure (annotations, since logs endpoint is blocked for this token)
+        if: failure()
+        run: |
+          LOGFILE="$HOME/.local/var/pmbootstrap/log.txt"
+          SRC="source/build.log"
+          echo "::warning::===== tail of $SRC ====="
+          tail -c 60000 "$SRC" | tail -110 | sed -e 's/%/%25/g' -e 's/\r/%0D/g' \
+            | while IFS= read -r line; do
+                line="$(printf '%.1800s' "$line")"
+                echo "::error::${line}"
+              done
 
       - name: Collect artifacts
         run: |
@@ -115,7 +136,7 @@ jobs:
           cp arch/arm64/boot/Image ../kernel-out/Image 2>/dev/null || true
           cp System.map ../kernel-out/System.map
           cp .config ../kernel-out/config
-          find arch/arm64/boot/dts -name 'msm8917-sec-j4primelte-sea-open-r06.dtb' -exec cp {} ../kernel-out/ \;
+          find -L arch -name 'msm8917-sec-j4primelte-sea-open-r06.dtb' -exec cp {} ../kernel-out/ \;
           cd ../kernel-out
           sha256sum * > SHA256SUMS
           ls -la
