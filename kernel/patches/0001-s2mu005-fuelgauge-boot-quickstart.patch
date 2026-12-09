@@ -1,0 +1,19 @@
+--- a/drivers/battery_v2/s2mu005_fuelgauge.c
++++ b/drivers/battery_v2/s2mu005_fuelgauge.c
+@@ -2307,6 +2307,16 @@ static int s2mu005_fuelgauge_probe(struct i2c_client *client,
+ 
+ 	fuelgauge->cc_on = true;
+ 	fuelgauge->probe_done = true;
++
++	/* j4primelte (pmOS): force a single OCV-based quick-start at every
++	 * probe. The s2mu005 driver learns capacity in RAM only, and the
++	 * downstream kernel never persists learned values, so ASOC drifts
++	 * between reboots (root cause of large lying-SOC jumps seen after a
++	 * cold boot). Re-deriving SOC from open-circuit voltage on every
++	 * boot is the same register sequence Android's *#0228# quick-start
++	 * performs; it is safe in charging or discharging state and costs
++	 * ~300 ms of I2C traffic once per boot. */
++	s2mu005_restart_gauging(fuelgauge);
+ 
+ 	pr_info("%s: S2MU005 Fuelgauge Driver Loaded\n", __func__);
+ 	return 0;
